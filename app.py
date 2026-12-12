@@ -1,24 +1,222 @@
+import math
 from pathlib import Path
 import streamlit as st
 
-from final_verdict_machine import (
-    MARKETS,
-    component_fantasy,
-    direct_projection,
-    last5_checker,
-    run_verdict,
-    trap_check,
-    verdict_for,
-)
-
+# ================= CONFIG =================
+# sigma = variance for each market. Edge = Prob - 0.5349
 UPLOAD_DIR = Path("uploaded_screenshots")
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
+MARKETS = {
+    # NBA
+    "NBA Points": {"sigma": 7.0, "components": ["PTS"]},
+    "NBA Rebounds": {"sigma": 3.5, "components": ["REB"]},
+    "NBA Assists": {"sigma": 3.0, "components": ["AST"]},
+    "NBA Steals": {"sigma": 1.2, "components": ["STL"]},
+    "NBA Blocks": {"sigma": 1.2, "components": ["BLK"]},
+    "NBA 3PT Made": {"sigma": 1.5, "components": ["3PT"]},
+    "NBA Turnovers": {"sigma": 1.5, "components": ["TO"]},
+    "NBA PRA": {"sigma": 8.0, "components": ["PTS", "REB", "AST"]},
+    "NBA Points+Rebounds": {"sigma": 7.0, "components": ["PTS", "REB"]},
+    "NBA Points+Assists": {"sigma": 6.5, "components": ["PTS", "AST"]},
+    "NBA Rebounds+Assists": {"sigma": 5.5, "components": ["REB", "AST"]},
+    "NBA Fantasy Score": {"sigma": 9.0, "components": ["PTS", "REB", "AST", "STL", "BLK", "TO"]},
+    # WNBA - same formulas as NBA
+    "WNBA Points": {"sigma": 6.0, "components": ["PTS"]},
+    "WNBA Rebounds": {"sigma": 3.2, "components": ["REB"]},
+    "WNBA Assists": {"sigma": 2.8, "components": ["AST"]},
+    "WNBA Steals": {"sigma": 1.2, "components": ["STL"]},
+    "WNBA Blocks": {"sigma": 1.1, "components": ["BLK"]},
+    "WNBA 3PT Made": {"sigma": 1.4, "components": ["3PT"]},
+    "WNBA PRA": {"sigma": 7.5, "components": ["PTS", "REB", "AST"]},
+    "WNBA Fantasy Score": {"sigma": 8.5, "components": ["PTS", "REB", "AST", "STL", "BLK", "TO"]},
+    # NFL
+    "NFL Pass Yards": {"sigma": 55, "components": ["PassYds"]},
+    "NFL Rush Yards": {"sigma": 28, "components": ["RushYds"]},
+    "NFL Receiving Yards": {"sigma": 30, "components": ["RecYds"]},
+    "NFL Receptions": {"sigma": 2.2, "components": ["Rec"]},
+    "NFL Pass TDs": {"sigma": 1.0, "components": ["PassTD"]},
+    "NFL Rush TDs": {"sigma": 0.8, "components": ["RushTD"]},
+    "NFL Rec TDs": {"sigma": 0.8, "components": ["RecTD"]},
+    "NFL Pass+Rush Yards": {"sigma": 60, "components": ["PassYds", "RushYds"]},
+    "NFL Rush+Rec Yards": {"sigma": 35, "components": ["RushYds", "RecYds"]},
+    "NFL Fantasy Score (QB)": {"sigma": 4.5, "components": ["PassYds", "PassTD", "INT", "RushYds", "RushTD", "RecYds", "RecTD", "Rec"]},
+    "NFL Fantasy Score (Skill)": {"sigma": 5.5, "components": ["RushYds", "RecYds", "Rec", "RushTD", "RecTD"]},
+    # MLB
+    "MLB Hits": {"sigma": 1.2, "components": ["H"]},
+    "MLB Runs": {"sigma": 1.0, "components": ["R"]},
+    "MLB RBIs": {"sigma": 1.2, "components": ["RBI"]},
+    "MLB Home Runs": {"sigma": 0.8, "components": ["HR"]},
+    "MLB Total Bases": {"sigma": 1.5, "components": ["1B", "2B", "3B", "HR"]},
+    "MLB Stolen Bases": {"sigma": 0.8, "components": ["SB"]},
+    "MLB Walks": {"sigma": 1.0, "components": ["BB"]},
+    "MLB Pitcher Strikeouts": {"sigma": 3.0, "components": ["K"]},
+    "MLB Pitcher Outs": {"sigma": 4.0, "components": ["Outs"]},
+    "MLB Fantasy Score (Hitter)": {"sigma": 8.0, "components": ["1B", "2B", "3B", "HR", "RBI", "R", "BB", "SB", "K"]},
+    "MLB Fantasy Score (Pitcher)": {"sigma": 9.0, "components": ["IP", "K", "W", "ER"]},
+    # NHL
+    "NHL Points": {"sigma": 1.2, "components": ["G", "A"]},
+    "NHL Goals": {"sigma": 0.9, "components": ["G"]},
+    "NHL Assists": {"sigma": 1.0, "components": ["A"]},
+    "NHL Shots on Goal": {"sigma": 1.8, "components": ["SOG"]},
+    "NHL Blocks": {"sigma": 1.5, "components": ["BLK"]},
+    "NHL Hits": {"sigma": 1.8, "components": ["HIT"]},
+    "NHL Saves": {"sigma": 8.0, "components": ["Saves"]},
+    "NHL Fantasy Score": {"sigma": 3.5, "components": ["G", "A", "SOG", "BLK", "HIT"]},
+    # SOCCER
+    "Soccer Goals": {"sigma": 0.9, "components": ["G"]},
+    "Soccer Assists": {"sigma": 0.8, "components": ["A"]},
+    "Soccer Shots": {"sigma": 1.8, "components": ["Shots"]},
+    "Soccer Shots on Target": {"sigma": 1.2, "components": ["SOT"]},
+    "Soccer Passes Attempted": {"sigma": 12.0, "components": ["PassAtt"]},
+    "Soccer Tackles": {"sigma": 1.8, "components": ["Tackles"]},
+    "Soccer Fouls": {"sigma": 1.2, "components": ["Fouls"]},
+    "Soccer Fantasy Score": {"sigma": 6.0, "components": ["G", "A", "SOT", "Shots", "PassAtt", "Tackles", "INT", "Fouls"]},
+    # ESPORTS
+    "Esports Kills": {"sigma": 7.0, "components": ["Kills"]},
+    "Esports Headshots": {"sigma": 5.0, "components": ["HS"]},
+    "Esports Assists": {"sigma": 4.0, "components": ["Assists"]},
+    "Esports Deaths": {"sigma": 4.0, "components": ["Deaths"]},
+    "Esports ADR": {"sigma": 25, "components": ["ADR"]},
+    "Esports KAST": {"sigma": 12, "components": ["KAST"]},
+    "Esports Fantasy Score (CS2)": {"sigma": 7.0, "components": ["Kills", "Assists", "HS", "Deaths"]},
+    "Esports Fantasy Score (VAL/LoL)": {"sigma": 7.0, "components": ["Kills", "Assists", "Deaths"]},
+}
+
+# ================= FORMULAS =================
+def component_fantasy(market, c):
+    if market in ["NBA Fantasy Score", "WNBA Fantasy Score"]:
+        return c.get("PTS",0)*1 + c.get("REB",0)*1.2 + c.get("AST",0)*1.5 + c.get("STL",0)*3 + c.get("BLK",0)*3 - c.get("TO",0)*1
+    if market == "NBA PRA" or market == "WNBA PRA":
+        return c.get("PTS",0) + c.get("REB",0) + c.get("AST",0)
+    if market == "NBA Points+Rebounds":
+        return c.get("PTS",0) + c.get("REB",0)
+    if market == "NBA Points+Assists":
+        return c.get("PTS",0) + c.get("AST",0)
+    if market == "NBA Rebounds+Assists":
+        return c.get("REB",0) + c.get("AST",0)
+    if market == "NFL Pass+Rush Yards":
+        return c.get("PassYds",0) + c.get("RushYds",0)
+    if market == "NFL Rush+Rec Yards":
+        return c.get("RushYds",0) + c.get("RecYds",0)
+    if market == "NFL Fantasy Score (QB)":
+        return c.get("PassYds",0)/25 + c.get("PassTD",0)*4 - c.get("INT",0)*2 + c.get("RushYds",0)/10 + c.get("RushTD",0)*6 + c.get("RecYds",0)/10 + c.get("RecTD",0)*6 + c.get("Rec",0)*1
+    if market == "NFL Fantasy Score (Skill)":
+        return c.get("RushYds",0)/10 + c.get("RecYds",0)/10 + c.get("Rec",0)*1 + c.get("RushTD",0)*6 + c.get("RecTD",0)*6
+    if market == "MLB Total Bases":
+        return c.get("1B",0) + c.get("2B",0)*2 + c.get("3B",0)*3 + c.get("HR",0)*4
+    if market == "MLB Fantasy Score (Hitter)":
+        return c.get("1B",0)*3 + c.get("2B",0)*5 + c.get("3B",0)*8 + c.get("HR",0)*10 + c.get("RBI",0)*2 + c.get("R",0)*2 + c.get("BB",0)*2 + c.get("SB",0)*5 - c.get("K",0)*1
+    if market == "MLB Fantasy Score (Pitcher)":
+        return c.get("IP",0)*3 + c.get("K",0)*3 + c.get("W",0)*6 - c.get("ER",0)*3
+    if market == "NHL Points":
+        return c.get("G",0) + c.get("A",0)
+    if market == "NHL Fantasy Score":
+        return c.get("G",0)*3 + c.get("A",0)*2 + c.get("SOG",0)*0.5 + c.get("BLK",0)*0.5 + c.get("HIT",0)*0.5
+    if market == "Soccer Fantasy Score":
+        return c.get("G",0)*7 + c.get("A",0)*5 + c.get("SOT",0)*2 + c.get("Shots",0)*0.5 + c.get("PassAtt",0)*0.1 + c.get("Tackles",0)*1 + c.get("INT",0)*1 - c.get("Fouls",0)*0.5
+    if market == "Esports Fantasy Score (CS2)":
+        return c.get("Kills",0)*1 + c.get("Assists",0)*0.5 + c.get("HS",0)*0.5 - c.get("Deaths",0)*0.5
+    if market == "Esports Fantasy Score (VAL/LoL)":
+        return c.get("Kills",0)*2 + c.get("Assists",0)*1 - c.get("Deaths",0)*1
+    comps = MARKETS[market]["components"]
+    if len(comps) == 1:
+        return c.get(comps[0], 0)
+    return sum(c.get(k,0) for k in comps)
+
+# ================= CORE MATH =================
+def norm_cdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+def over_prob(projection, line, sigma):
+    return 1 - norm_cdf((line - projection) / sigma)
+
+def last5_checker(last5, line):
+    avg = sum(last5) / len(last5)
+    hits = sum(1 for v in last5 if v > line)
+    return {"avg": round(avg,2), "hits": f"{hits}/{len(last5)} OVER", "hit_rate": round(hits/len(last5)*100,1), "last5": last5}
+
+def direct_projection(last5_avg, last10_avg, season_avg, adjustments):
+    base = 0.5*last5_avg + 0.3*last10_avg + 0.2*season_avg
+    total_adj = sum(adjustments.values())
+    return round(base + total_adj, 2), round(base,2)
+
+def verdict_for(projection, line, sigma):
+    op = over_prob(projection, line, sigma)
+    up = 1 - op
+    if op >= up:
+        side, prob = "MORE", op
+    else:
+        side, prob = "LESS", up
+    edge = (prob - 0.5349) * 100
+    if edge >= 15: strength = "STRONG"
+    elif edge >= 8: strength = "LEAN"
+    elif edge >= 0: strength = "SLIGHT"
+    else: strength = "NO PLAY"
+    if edge < 0:
+        side = "NO PLAY"
+    return {"side": side, "prob": round(prob*100,1), "edge": round(edge,1), "strength": strength}
+
+def trap_check(market, info):
+    traps = []
+    if "Fantasy" in market and info.get("turnovers",0) >= 3:
+        traps.append("TURNOVER DRAG: 3+ TO kills Fantasy, not in PRA")
+    if "Fantasy" in market and info.get("steals",0) >= 1.5:
+        traps.append("STEAL VARIANCE: 0 vs 3 STL = 9-pt swing")
+    if info.get("is_star") and info.get("spread",0) >= 8:
+        traps.append("BLOWOUT RISK: Star sits 4th if favorite by 8+")
+    if info.get("is_guard") and info.get("opp_top5_def"):
+        traps.append("ELITE DEFENSE vs GUARD: AST/STL crushed")
+    if info.get("is_back_to_back"):
+        traps.append("BACK-TO-BACK: Minutes / volume down")
+    if market.startswith("NFL") and info.get("weather_wind",0) >= 15:
+        traps.append("WIND 15+ mph: Pass Yards down, Rush up")
+    if market.startswith("NHL") and info.get("goalie_backup"):
+        traps.append("BACKUP GOALIE: Every Points line jumps")
+    if market.startswith("Soccer") and info.get("fouls",0) >= 3:
+        traps.append("FOUL / CARD RISK: Sub risk")
+    if market.startswith("Esports") and info.get("blowout"):
+        traps.append("BLOWOUT CAP: Maps 1-2 volume capped")
+    return traps
+
+def evaluate_verdict(market, player, line, last5, last10_avg, season_avg, adjustments, components, info=None):
+    info = info or {}
+    sigma = MARKETS[market]["sigma"]
+    l5 = last5_checker(last5, line)
+    direct, base = direct_projection(l5["avg"], last10_avg, season_avg, adjustments)
+    comp = round(component_fantasy(market, components), 2)
+    d_v = verdict_for(direct, line, sigma)
+    c_v = verdict_for(comp, line, sigma)
+    if d_v["side"] == c_v["side"] and d_v["side"] != "NO PLAY":
+        final_side = d_v["side"]
+        final_strength = "STRONG - Both agree"
+    elif "Fantasy" in market or "+" in market or market in ["NBA PRA","NHL Points","MLB Total Bases"]:
+        final_side = c_v["side"]
+        final_strength = "LEAN COMPONENT - Direct hides pieces"
+    else:
+        final_side = d_v["side"]
+        final_strength = "LEAN DIRECT"
+    traps = trap_check(market, info)
+    return {
+        "market": market,
+        "player": player,
+        "line": line,
+        "l5": l5,
+        "base": base,
+        "direct": direct,
+        "component": comp,
+        "d_v": d_v,
+        "c_v": c_v,
+        "final": final_side,
+        "final_strength": final_strength,
+        "traps": traps,
+    }
+
+# ================= STREAMLIT UI =================
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 st.set_page_config(page_title="Final Verdict Machine", layout="wide")
 st.title("Final Verdict Machine")
-st.caption("Multi-sport projection & verdict calculator + infinite screenshot uploader")
+st.caption("All sports, all markets + infinite screenshot uploader")
 
-# ---------------- INFINITE SCREENSHOT UPLOADER ----------------
 st.header("Infinite Screenshot Uploader")
 uploaded_files = st.file_uploader(
     "Upload any number of screenshots (select multiple or upload repeatedly)",
@@ -44,8 +242,6 @@ if st.session_state.saved_screenshots:
     st.write("Recent files:", st.session_state.saved_screenshots[-10:])
 
 st.divider()
-
-# ---------------- VERDICT CALCULATOR ----------------
 st.header("Verdict Calculator")
 col1, col2, col3 = st.columns(3)
 
@@ -79,26 +275,7 @@ if st.button("Run Verdict", type="primary"):
                 "rest": 0.0,
                 "blowout": adj_other,
             }
-            sigma = MARKETS[market]["sigma"]
-            l5 = last5_checker(last5, line)
-            direct, base = direct_projection(l5["avg"], last10_avg, season_avg, adjustments)
-            comp = round(component_fantasy(market, {}), 2)
-            d_v = verdict_for(direct, line, sigma)
-            c_v = verdict_for(comp, line, sigma)
-            traps = trap_check(market, {})
-
-            st.subheader(f"Result: {d_v['side']} ({d_v['strength']})")
-            st.write(
-                f"**Last 5:** {l5['last5']} | **Avg:** {l5['avg']} | **Hits:** {l5['hits']} ({l5['hit_rate']}%)"
-            )
-            st.write(
-                f"**Base (50/30/20):** {base} | **Direct Proj:** {direct} | **Prob:** {d_v['prob']}% | **Edge:** {d_v['edge']:+.1f}%"
-            )
-            if traps:
-                st.warning("Traps: " + ", ".join(traps))
-
-            # Also log to console/return dict via run_verdict
-            run_verdict(
+            res = evaluate_verdict(
                 market=market,
                 player=player,
                 line=line,
@@ -109,5 +286,16 @@ if st.button("Run Verdict", type="primary"):
                 components={},
                 info={},
             )
+            st.subheader(f"Final: {res['final']} — {res['final_strength']}")
+            st.write(
+                f"**Last 5:** {res['l5']['last5']} | **Avg:** {res['l5']['avg']} | "
+                f"**Hits:** {res['l5']['hits']} ({res['l5']['hit_rate']}%)"
+            )
+            st.write(
+                f"**Base (50/30/20):** {res['base']} | **Direct Proj:** {res['direct']} | "
+                f"**Direct:** {res['d_v']['side']} {res['d_v']['prob']}% (Edge {res['d_v']['edge']:+.1f}%, {res['d_v']['strength']})"
+            )
+            if res["traps"]:
+                st.warning("Traps: " + ", ".join(res["traps"]))
     except ValueError:
         st.error("Make sure Last 5 contains valid numbers separated by commas.")
