@@ -1,23 +1,15 @@
-# final_verdict_machine.py
-# FINAL VERDICT MACHINE - ALL SPORTS, ALL MARKETS
-# Copy + paste this into a new chat or a .py file. No installs needed.
-# Usage at bottom.
-
-import html
+import itertools
 import json
 import math
-import os
-import re
-import threading
-import time
+import urllib.error
 import urllib.parse
-from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.request
 from pathlib import Path
 
 # ================= CONFIG =================
 # sigma = variance for each market. Edge = Prob - 0.5349
 UPLOAD_DIR = Path("uploaded_screenshots")
+PARTNER_PROJECTIONS_URL = "https://partner-api.prizepicks.com/projections"
 
 MARKETS = {
     # NBA
@@ -95,66 +87,126 @@ MARKETS = {
     "Esports Fantasy Score (VAL/LoL)": {"sigma": 7.0, "components": ["Kills", "Assists", "Deaths"]},
 }
 
+STAT_ALIASES = {
+    "points": "NBA Points",
+    "pts": "NBA Points",
+    "rebounds": "NBA Rebounds",
+    "rebs": "NBA Rebounds",
+    "assists": "NBA Assists",
+    "asts": "NBA Assists",
+    "steals": "NBA Steals",
+    "stls": "NBA Steals",
+    "blocked shots": "NBA Blocks",
+    "blocks": "NBA Blocks",
+    "3-pt made": "NBA 3PT Made",
+    "3pt made": "NBA 3PT Made",
+    "turnovers": "NBA Turnovers",
+    "pts+rebs+asts": "NBA PRA",
+    "pra": "NBA PRA",
+    "pts+rebs": "NBA Points+Rebounds",
+    "pts+asts": "NBA Points+Assists",
+    "rebs+asts": "NBA Rebounds+Assists",
+    "fantasy score": "NBA Fantasy Score",
+    "passing yards": "NFL Pass Yards",
+    "pass yards": "NFL Pass Yards",
+    "rushing yards": "NFL Rush Yards",
+    "rush yards": "NFL Rush Yards",
+    "receiving yards": "NFL Receiving Yards",
+    "receptions": "NFL Receptions",
+    "pass tds": "NFL Pass TDs",
+    "rush tds": "NFL Rush TDs",
+    "rec tds": "NFL Rec TDs",
+    "hits": "MLB Hits",
+    "runs": "MLB Runs",
+    "rbis": "MLB RBIs",
+    "home runs": "MLB Home Runs",
+    "total bases": "MLB Total Bases",
+    "stolen bases": "MLB Stolen Bases",
+    "walks": "MLB Walks",
+    "pitcher strikeouts": "MLB Pitcher Strikeouts",
+    "strikeouts": "MLB Pitcher Strikeouts",
+    "shots on goal": "NHL Shots on Goal",
+    "sog": "NHL Shots on Goal",
+    "saves": "NHL Saves",
+    "goals": "Soccer Goals",
+    "shots": "Soccer Shots",
+    "shots on target": "Soccer Shots on Target",
+    "tackles": "Soccer Tackles",
+    "kills": "Esports Kills",
+    "headshots": "Esports Headshots",
+    "deaths": "Esports Deaths",
+}
+
+
 # ================= FORMULAS =================
 def component_fantasy(market, c):
-    # c = dict of component projections
     if market in ["NBA Fantasy Score", "WNBA Fantasy Score"]:
-        return c.get("PTS",0)*1 + c.get("REB",0)*1.2 + c.get("AST",0)*1.5 + c.get("STL",0)*3 + c.get("BLK",0)*3 - c.get("TO",0)*1
+        return c.get("PTS", 0) * 1 + c.get("REB", 0) * 1.2 + c.get("AST", 0) * 1.5 + c.get("STL", 0) * 3 + c.get("BLK", 0) * 3 - c.get("TO", 0) * 1
     if market == "NBA PRA" or market == "WNBA PRA":
-        return c.get("PTS",0) + c.get("REB",0) + c.get("AST",0)
+        return c.get("PTS", 0) + c.get("REB", 0) + c.get("AST", 0)
     if market == "NBA Points+Rebounds":
-        return c.get("PTS",0) + c.get("REB",0)
+        return c.get("PTS", 0) + c.get("REB", 0)
     if market == "NBA Points+Assists":
-        return c.get("PTS",0) + c.get("AST",0)
+        return c.get("PTS", 0) + c.get("AST", 0)
     if market == "NBA Rebounds+Assists":
-        return c.get("REB",0) + c.get("AST",0)
+        return c.get("REB", 0) + c.get("AST", 0)
     if market == "NFL Pass+Rush Yards":
-        return c.get("PassYds",0) + c.get("RushYds",0)
+        return c.get("PassYds", 0) + c.get("RushYds", 0)
     if market == "NFL Rush+Rec Yards":
-        return c.get("RushYds",0) + c.get("RecYds",0)
+        return c.get("RushYds", 0) + c.get("RecYds", 0)
     if market == "NFL Fantasy Score (QB)":
-        return c.get("PassYds",0)/25 + c.get("PassTD",0)*4 - c.get("INT",0)*2 + c.get("RushYds",0)/10 + c.get("RushTD",0)*6 + c.get("RecYds",0)/10 + c.get("RecTD",0)*6 + c.get("Rec",0)*1
+        return c.get("PassYds", 0) / 25 + c.get("PassTD", 0) * 4 - c.get("INT", 0) * 2 + c.get("RushYds", 0) / 10 + c.get("RushTD", 0) * 6 + c.get("RecYds", 0) / 10 + c.get("RecTD", 0) * 6 + c.get("Rec", 0) * 1
     if market == "NFL Fantasy Score (Skill)":
-        return c.get("RushYds",0)/10 + c.get("RecYds",0)/10 + c.get("Rec",0)*1 + c.get("RushTD",0)*6 + c.get("RecTD",0)*6
+        return c.get("RushYds", 0) / 10 + c.get("RecYds", 0) / 10 + c.get("Rec", 0) * 1 + c.get("RushTD", 0) * 6 + c.get("RecTD", 0) * 6
     if market == "MLB Total Bases":
-        return c.get("1B",0) + c.get("2B",0)*2 + c.get("3B",0)*3 + c.get("HR",0)*4
+        return c.get("1B", 0) + c.get("2B", 0) * 2 + c.get("3B", 0) * 3 + c.get("HR", 0) * 4
     if market == "MLB Fantasy Score (Hitter)":
-        return c.get("1B",0)*3 + c.get("2B",0)*5 + c.get("3B",0)*8 + c.get("HR",0)*10 + c.get("RBI",0)*2 + c.get("R",0)*2 + c.get("BB",0)*2 + c.get("SB",0)*5 - c.get("K",0)*1
+        return c.get("1B", 0) * 3 + c.get("2B", 0) * 5 + c.get("3B", 0) * 8 + c.get("HR", 0) * 10 + c.get("RBI", 0) * 2 + c.get("R", 0) * 2 + c.get("BB", 0) * 2 + c.get("SB", 0) * 5 - c.get("K", 0) * 1
     if market == "MLB Fantasy Score (Pitcher)":
-        return c.get("IP",0)*3 + c.get("K",0)*3 + c.get("W",0)*6 - c.get("ER",0)*3
+        return c.get("IP", 0) * 3 + c.get("K", 0) * 3 + c.get("W", 0) * 6 - c.get("ER", 0) * 3
     if market == "NHL Points":
-        return c.get("G",0) + c.get("A",0)
+        return c.get("G", 0) + c.get("A", 0)
     if market == "NHL Fantasy Score":
-        return c.get("G",0)*3 + c.get("A",0)*2 + c.get("SOG",0)*0.5 + c.get("BLK",0)*0.5 + c.get("HIT",0)*0.5
+        return c.get("G", 0) * 3 + c.get("A", 0) * 2 + c.get("SOG", 0) * 0.5 + c.get("BLK", 0) * 0.5 + c.get("HIT", 0) * 0.5
     if market == "Soccer Fantasy Score":
-        return c.get("G",0)*7 + c.get("A",0)*5 + c.get("SOT",0)*2 + c.get("Shots",0)*0.5 + c.get("PassAtt",0)*0.1 + c.get("Tackles",0)*1 + c.get("INT",0)*1 - c.get("Fouls",0)*0.5
+        return c.get("G", 0) * 7 + c.get("A", 0) * 5 + c.get("SOT", 0) * 2 + c.get("Shots", 0) * 0.5 + c.get("PassAtt", 0) * 0.1 + c.get("Tackles", 0) * 1 + c.get("INT", 0) * 1 - c.get("Fouls", 0) * 0.5
     if market == "Esports Fantasy Score (CS2)":
-        return c.get("Kills",0)*1 + c.get("Assists",0)*0.5 + c.get("HS",0)*0.5 - c.get("Deaths",0)*0.5
+        return c.get("Kills", 0) * 1 + c.get("Assists", 0) * 0.5 + c.get("HS", 0) * 0.5 - c.get("Deaths", 0) * 0.5
     if market == "Esports Fantasy Score (VAL/LoL)":
-        return c.get("Kills",0)*2 + c.get("Assists",0)*1 - c.get("Deaths",0)*1
-    # single-stat markets: return that one component
-    comps = MARKETS[market]["components"]
+        return c.get("Kills", 0) * 2 + c.get("Assists", 0) * 1 - c.get("Deaths", 0) * 1
+    comps = MARKETS.get(market, {}).get("components", [])
     if len(comps) == 1:
         return c.get(comps[0], 0)
-    return sum(c.get(k,0) for k in comps)
+    return sum(c.get(k, 0) for k in comps)
+
 
 # ================= CORE MATH =================
 def norm_cdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
+
 def over_prob(projection, line, sigma):
     return 1 - norm_cdf((line - projection) / sigma)
 
+
 def last5_checker(last5, line):
-    avg = sum(last5) / len(last5)
-    hits = sum(1 for v in last5 if v > line)
-    return {"avg": round(avg,2), "hits": f"{hits}/{len(last5)} OVER", "hit_rate": round(hits/len(last5)*100,1), "last5": last5}
+    clean_l5 = [float(x) for x in last5 if x is not None] or [float(line)]
+    avg = sum(clean_l5) / len(clean_l5)
+    hits = sum(1 for v in clean_l5 if v > line)
+    return {
+        "avg": round(avg, 2),
+        "hits": f"{hits}/{len(clean_l5)} OVER",
+        "hit_rate": round(hits / len(clean_l5) * 100, 1),
+        "last5": clean_l5,
+    }
+
 
 def direct_projection(last5_avg, last10_avg, season_avg, adjustments):
-    # adjustments = dict: minutes, usage, matchup, pace, home, rest, blowout
-    base = 0.5*last5_avg + 0.3*last10_avg + 0.2*season_avg
-    total_adj = sum(adjustments.values())
-    return round(base + total_adj, 2), round(base,2)
+    adj_vals = [float(v) for v in (adjustments or {}).values() if isinstance(v, (int, float))]
+    base = 0.5 * last5_avg + 0.3 * last10_avg + 0.2 * season_avg
+    total_adj = sum(adj_vals)
+    return round(base + total_adj, 2), round(base, 2)
+
 
 def verdict_for(projection, line, sigma):
     op = over_prob(projection, line, sigma)
@@ -164,340 +216,232 @@ def verdict_for(projection, line, sigma):
     else:
         side, prob = "LESS", up
     edge = (prob - 0.5349) * 100
-    if edge >= 15: strength = "STRONG"
-    elif edge >= 8: strength = "LEAN"
-    elif edge >= 0: strength = "SLIGHT"
-    else: strength = "NO PLAY"
+    if edge >= 15:
+        strength = "STRONG"
+    elif edge >= 8:
+        strength = "LEAN"
+    elif edge >= 0:
+        strength = "SLIGHT"
+    else:
+        strength = "NO PLAY"
     if edge < 0:
         side = "NO PLAY"
-    return {"side": side, "prob": round(prob*100,1), "edge": round(edge,1), "strength": strength}
+    return {"side": side, "prob": round(prob * 100, 1), "edge": round(edge, 1), "strength": strength}
+
 
 def trap_check(market, info):
-    # info = dict: is_star, spread, is_guard, opp_top5_def, is_back_to_back, weather_wind, goalie_backup, etc.
+    info = info or {}
     traps = []
-    if "Fantasy" in market and info.get("turnovers",0) >= 3:
+    if "Fantasy" in market and info.get("turnovers", 0) >= 3:
         traps.append("TURNOVER DRAG: 3+ TO kills Fantasy, not in PRA")
-    if "Fantasy" in market and info.get("steals",0) >= 1.5:
+    if "Fantasy" in market and info.get("steals", 0) >= 1.5:
         traps.append("STEAL VARIANCE: 0 vs 3 STL = 9-pt swing")
-    if info.get("is_star") and info.get("spread",0) >= 8:
+    if info.get("is_star") and info.get("spread", 0) >= 8:
         traps.append("BLOWOUT RISK: Star sits 4th if favorite by 8+")
     if info.get("is_guard") and info.get("opp_top5_def"):
         traps.append("ELITE DEFENSE vs GUARD: AST/STL crushed")
     if info.get("is_back_to_back"):
         traps.append("BACK-TO-BACK: Minutes / volume down")
-    if market.startswith("NFL") and info.get("weather_wind",0) >= 15:
+    if market.startswith("NFL") and info.get("weather_wind", 0) >= 15:
         traps.append("WIND 15+ mph: Pass Yards down, Rush up")
     if market.startswith("NHL") and info.get("goalie_backup"):
         traps.append("BACKUP GOALIE: Every Points line jumps")
-    if market.startswith("Soccer") and info.get("fouls",0) >= 3:
+    if market.startswith("Soccer") and info.get("fouls", 0) >= 3:
         traps.append("FOUL / CARD RISK: Sub risk")
     if market.startswith("Esports") and info.get("blowout"):
         traps.append("BLOWOUT CAP: Maps 1-2 volume capped")
     return traps
 
-# ================= MAIN RUNNER =================
-def run_verdict(market, player, line, last5, last10_avg, season_avg, adjustments, components, info={}):
+
+def evaluate_verdict(market, player, line, last5, last10_avg, season_avg, adjustments, components, info=None):
+    info = info or {}
     sigma = MARKETS[market]["sigma"]
     l5 = last5_checker(last5, line)
     direct, base = direct_projection(l5["avg"], last10_avg, season_avg, adjustments)
-    comp = round(component_fantasy(market, components), 2)
+    comp = round(component_fantasy(market, components or {}), 2)
     d_v = verdict_for(direct, line, sigma)
     c_v = verdict_for(comp, line, sigma)
-    # Final: if both agree = STRONG, if disagree lean Component for Fantasy / Combo
     if d_v["side"] == c_v["side"] and d_v["side"] != "NO PLAY":
         final_side = d_v["side"]
         final_strength = "STRONG - Both agree"
-    elif "Fantasy" in market or "+" in market or market in ["NBA PRA","NHL Points","MLB Total Bases"]:
+    elif "Fantasy" in market or "+" in market or market in ["NBA PRA", "NHL Points", "MLB Total Bases"]:
         final_side = c_v["side"]
         final_strength = "LEAN COMPONENT - Direct hides pieces"
     else:
         final_side = d_v["side"]
         final_strength = "LEAN DIRECT"
     traps = trap_check(market, info)
-    print(f"\n=== FINAL VERDICT MACHINE ===")
-    print(f"{market} | {player} | Line {line}")
-    print(f"Last 5: {last5} | Avg {l5['avg']} | {l5['hits']} | Hit {l5['hit_rate']}%")
-    print(f"Base (50/30/20): {base} + Adj {sum(adjustments.values()):.2f} = Direct {direct}")
-    print(f"Component {components} = {comp}")
-    print(f"Direct: {d_v['side']} {d_v['prob']}% Edge +{d_v['edge']}% {d_v['strength']}")
-    print(f"Component: {c_v['side']} {c_v['prob']}% Edge +{c_v['edge']}% {c_v['strength']}")
-    print(f"FINAL: {final_side} - {final_strength}")
-    if traps:
-        print("TRAPS:")
-        for t in traps: print(f" - {t}")
-    return {"direct": direct, "component": comp, "final": final_side, "traps": traps}
+    return {
+        "market": market,
+        "player": player,
+        "line": line,
+        "l5": l5,
+        "base": base,
+        "direct": direct,
+        "component": comp,
+        "d_v": d_v,
+        "c_v": c_v,
+        "final": final_side,
+        "final_strength": final_strength,
+        "traps": traps,
+    }
 
-# ================= INFINITE SCREENSHOT UPLOADER =================
-class InfiniteScreenshotUploader:
-    """
-    Runs a local web upload page + continuous folder watcher with zero caps.
-    Supports drag-and-drop, multi-file selection, clipboard paste (Ctrl+V/Cmd+V),
-    and dropping image files directly into UPLOAD_DIR.
-    """
 
-    def __init__(self, upload_dir: Path = UPLOAD_DIR, host: str = "127.0.0.1", port: int = 8765, on_upload=None):
-        self.upload_dir = Path(upload_dir)
-        self.upload_dir.mkdir(parents=True, exist_ok=True)
-        self.host = host
-        self.port = port
-        self.on_upload = on_upload
-        self.uploaded_files: list[str] = []
-        self._seen_files: set[str] = set()
-        self._lock = threading.Lock()
-        self._stop_event = threading.Event()
-        self._server: ThreadingHTTPServer | None = None
-        self._watch_thread: threading.Thread | None = None
+# ================= BOARD & SLIP HELPERS =================
+def resolve_market_name(raw_market):
+    if not isinstance(raw_market, str):
+        return None
+    if raw_market in MARKETS:
+        return raw_market
+    cleaned = raw_market.strip().lower()
+    if cleaned in STAT_ALIASES:
+        return STAT_ALIASES[cleaned]
+    for m_name in MARKETS:
+        if m_name.lower() == cleaned:
+            return m_name
+    return None
 
-    def _sanitize_name(self, filename: str) -> str:
-        base = os.path.basename(filename or "screenshot.png")
-        base = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-        if not os.path.splitext(base)[1]:
-            base += ".png"
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        return f"{stamp}_{base}"
 
-    def save_bytes(self, data: bytes, original_name: str = "screenshot.png") -> Path:
-        safe_name = self._sanitize_name(original_name)
-        dest = self.upload_dir / safe_name
-        dest.write_bytes(data)
-        with self._lock:
-            self._seen_files.add(safe_name)
-            self.uploaded_files.append(str(dest))
-            count = len(self.uploaded_files)
-        print(f"[SCREENSHOT #{count}] Saved -> {dest}")
-        if callable(self.on_upload):
-            self.on_upload(dest, count)
-        return dest
+def parse_partner_payload(payload):
+    if not isinstance(payload, dict):
+        return []
+    players = {}
+    for item in payload.get("included", []) or []:
+        if isinstance(item, dict) and item.get("type") == "new_player":
+            attrs = item.get("attributes", {}) or {}
+            players[item.get("id")] = attrs.get("name", "Unknown")
 
-    def _parse_multipart(self, content_type: str, body: bytes) -> list[tuple[str, bytes]]:
-        match = re.search(r"boundary=([^\s;]+)", content_type)
-        if not match:
-            return []
-        boundary = match.group(1).strip('"').encode("utf-8")
-        parts = body.split(b"--" + boundary)
-        files_out: list[tuple[str, bytes]] = []
+    rows = []
+    for proj in payload.get("data", []) or []:
+        if not isinstance(proj, dict):
+            continue
+        attrs = proj.get("attributes", {}) or {}
+        rels = proj.get("relationships", {}) or {}
+        player_id = (rels.get("new_player") or {}).get("data", {}).get("id")
+        player_name = players.get(player_id) or attrs.get("description") or "Unknown"
+        tier = attrs.get("projection_type") or attrs.get("odds_type") or "standard"
+        rows.append(
+            {
+                "Player": player_name,
+                "Market": attrs.get("stat_type", ""),
+                "Line": attrs.get("line_score"),
+                "Tier": tier,
+                "Start Time": attrs.get("start_time", ""),
+            }
+        )
+    return rows
 
-        for part in parts:
-            if b"Content-Disposition" not in part:
-                continue
-            header_block, _, content = part.partition(b"\r\n\r\n")
-            if not content:
-                continue
-            content = content.removesuffix(b"\r\n")
-            if content.endswith(b"--"):
-                content = content[:-2].removesuffix(b"\r\n")
 
-            headers_text = header_block.decode("utf-8", errors="ignore")
-            fn_match = re.search(r'filename="([^"]*)"', headers_text)
-            if fn_match and fn_match.group(1):
-                files_out.append((fn_match.group(1), content))
-        return files_out
+def fetch_partner_board(league_id="", per_page=100):
+    params = {"per_page": str(per_page), "single_stat": "true"}
+    if str(league_id).strip():
+        params["league_id"] = str(league_id).strip()
 
-    def _build_handler(self):
-        uploader = self
+    url = f"{PARTNER_PROJECTIONS_URL}?{urllib.parse.urlencode(params)}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://app.prizepicks.com/",
+        "Origin": "https://app.prizepicks.com",
+    }
 
-        class UploadHandler(BaseHTTPRequestHandler):
-            def log_message(self, format, *args):
-                return
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    return parse_partner_payload(payload)
 
-            def _send_html(self, status_code: int, html_text: str):
-                encoded = html_text.encode("utf-8")
-                self.send_response(status_code)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.end_headers()
-                self.wfile.write(encoded)
 
-            def do_GET(self):
-                parsed = urllib.parse.urlparse(self.path)
-                if parsed.path == "/status":
-                    with uploader._lock:
-                        payload = {
-                            "total_uploaded": len(uploader.uploaded_files),
-                            "latest": uploader.uploaded_files[-20:],
-                        }
-                    raw = json.dumps(payload).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.end_headers()
-                    self.wfile.write(raw)
-                    return
+def score_candidate_pick(pick):
+    if not isinstance(pick, dict):
+        return None
+    market = resolve_market_name(pick.get("market", ""))
+    if not market:
+        return None
+    try:
+        line = float(pick.get("line", 0.0))
+    except (TypeError, ValueError):
+        return None
+    last5 = pick.get("last5") or [line]
+    last10_avg = float(pick.get("last10_avg", sum(last5) / len(last5)))
+    season_avg = float(pick.get("season_avg", last10_avg))
+    adjustments = pick.get("adjustments") if isinstance(pick.get("adjustments"), dict) else {}
+    components = dict(pick["components"]) if isinstance(pick.get("components"), dict) else {}
+    info = pick.get("info") if isinstance(pick.get("info"), dict) else {}
 
-                with uploader._lock:
-                    total = len(uploader.uploaded_files)
-                    recent = list(reversed(uploader.uploaded_files[-20:]))
+    sigma = MARKETS[market]["sigma"]
+    l5 = last5_checker(last5, line)
+    direct, _ = direct_projection(l5["avg"], last10_avg, season_avg, adjustments)
 
-                recent_items = "\n".join(
-                    f"<li>{html.escape(p)}</li>" for p in recent
-                ) or "<li>No screenshots uploaded yet.</li>"
+    comps_list = MARKETS[market]["components"]
+    if not components and len(comps_list) == 1:
+        components = {comps_list[0]: direct}
 
-                page = f"""<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Infinite Screenshot Uploader</title>
-  <style>
-    body {{ font-family: Arial, sans-serif; max-width: 760px; margin: 36px auto; padding: 0 16px; }}
-    .dropzone {{ border: 2px dashed #555; padding: 26px; text-align: center; border-radius: 10px; margin-bottom: 16px; }}
-    button {{ padding: 10px 18px; font-size: 15px; cursor: pointer; }}
-    .count {{ font-size: 18px; font-weight: bold; margin: 14px 0; }}
-  </style>
-</head>
-<body>
-  <h2>Infinite Screenshot Uploader</h2>
-  <p>Upload any number of screenshots (file picker, drag-and-drop, or Ctrl+V / Cmd+V clipboard paste) with no limit.</p>
-  <form id="uploadForm" action="/upload" method="post" enctype="multipart/form-data">
-    <div class="dropzone" id="dropzone">
-      <input id="fileInput" type="file" name="screenshots" accept="image/*" multiple />
-      <p>Drop screenshots here, pick files, or paste an image anywhere on this page</p>
-    </div>
-    <button type="submit">Upload Screenshots</button>
-  </form>
-  <div class="count" id="counter">Total Uploaded: {total}</div>
-  <h3>Recent Files ({html.escape(str(uploader.upload_dir))})</h3>
-  <ul id="recentList">{recent_items}</ul>
-  <script>
-    const form = document.getElementById("uploadForm");
-    const fileInput = document.getElementById("fileInput");
-    const dropzone = document.getElementById("dropzone");
+    comp = round(component_fantasy(market, components), 2)
+    d_v = verdict_for(direct, line, sigma)
+    c_v = verdict_for(comp, line, sigma)
+    traps = trap_check(market, info)
 
-    async function sendFiles(fileList) {{
-      if (!fileList || fileList.length === 0) return;
-      const fd = new FormData();
-      for (const f of fileList) {{
-        fd.append("screenshots", f, f.name || "pasted_screenshot.png");
-      }}
-      const res = await fetch("/upload", {{ method: "POST", body: fd }});
-      if (res.ok) {{
-        const data = await res.json();
-        document.getElementById("counter").textContent = "Total Uploaded: " + data.total_uploaded;
-        document.getElementById("recentList").innerHTML = data.latest.slice().reverse()
-          .map(x => "<li>" + x.replace(/</g, "&lt;") + "</li>").join("");
-        fileInput.value = "";
-      }}
-    }}
+    agreed = (
+        d_v["side"] == c_v["side"]
+        and d_v["side"] in ("MORE", "LESS")
+        and d_v["edge"] > 0
+        and c_v["edge"] > 0
+        and len(traps) == 0
+    )
+    if not agreed:
+        return None
 
-    form.addEventListener("submit", async (e) => {{
-      e.preventDefault();
-      await sendFiles(fileInput.files);
-    }});
+    avg_edge = round((d_v["edge"] + c_v["edge"]) / 2.0, 2)
+    return {
+        "player": pick.get("player", "Unknown"),
+        "market": market,
+        "line": line,
+        "side": d_v["side"],
+        "direct_proj": direct,
+        "comp_proj": comp,
+        "avg_edge": avg_edge,
+        "prob": d_v["prob"],
+    }
 
-    dropzone.addEventListener("dragover", (e) => {{ e.preventDefault(); }});
-    dropzone.addEventListener("drop", async (e) => {{
-      e.preventDefault();
-      await sendFiles(e.dataTransfer.files);
-    }});
 
-    window.addEventListener("paste", async (e) => {{
-      const items = e.clipboardData?.items || [];
-      const imgs = [];
-      for (const item of items) {{
-        if (item.type.startsWith("image/")) {{
-          const blob = item.getAsFile();
-          if (blob) imgs.push(blob);
-        }}
-      }}
-      if (imgs.length > 0) await sendFiles(imgs);
-    }});
-  </script>
-</body>
-</html>"""
-                self._send_html(200, page)
+def build_ranked_slips(agreed_picks, leg_size):
+    ranked = sorted(agreed_picks, key=lambda x: x["avg_edge"], reverse=True)
+    slips = []
+    for combo in itertools.combinations(ranked, leg_size):
+        players_in_slip = [p["player"] for p in combo]
+        if len(set(players_in_slip)) < leg_size:
+            continue
+        total_edge = round(sum(p["avg_edge"] for p in combo), 2)
+        slips.append(
+            {
+                "rank": 0,
+                "legs": leg_size,
+                "total_edge": total_edge,
+                "picks": [
+                    f"{p['player']} — {p['market']} {p['side']} {p['line']} (+{p['avg_edge']}%)"
+                    for p in combo
+                ],
+            }
+        )
+    slips.sort(key=lambda s: s["total_edge"], reverse=True)
+    for i, s in enumerate(slips, start=1):
+        s["rank"] = i
+    return slips
 
-            def do_POST(self):
-                if self.path != "/upload":
-                    self._send_html(404, "Not found")
-                    return
-                content_length = int(self.headers.get("Content-Length", "0"))
-                content_type = self.headers.get("Content-Type", "")
-                body = self.rfile.read(content_length)
-                saved = []
-                for fname, raw_bytes in uploader._parse_multipart(content_type, body):
-                    saved_path = uploader.save_bytes(raw_bytes, fname)
-                    saved.append(str(saved_path))
-
-                with uploader._lock:
-                    payload = {
-                        "saved_now": len(saved),
-                        "total_uploaded": len(uploader.uploaded_files),
-                        "latest": uploader.uploaded_files[-20:],
-                    }
-                raw_json = json.dumps(payload).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw_json)))
-                self.end_headers()
-                self.wfile.write(raw_json)
-
-        return UploadHandler
-
-    def _watch_folder_loop(self, poll_interval: float = 1.0):
-        image_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-        while not self._stop_event.is_set():
-            try:
-                for entry in sorted(self.upload_dir.iterdir()):
-                    if entry.is_file() and entry.suffix.lower() in image_exts:
-                        with self._lock:
-                            already = entry.name in self._seen_files
-                            if not already:
-                                self._seen_files.add(entry.name)
-                                self.uploaded_files.append(str(entry))
-                                count = len(self.uploaded_files)
-                        if not already:
-                            print(f"[SCREENSHOT #{count}] Detected in folder -> {entry}")
-                            if callable(self.on_upload):
-                                self.on_upload(entry, count)
-            except OSError:
-                pass
-            time.sleep(poll_interval)
-
-    def start(self, open_browser: bool = False):
-        self._server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
-        server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        server_thread.start()
-
-        self._watch_thread = threading.Thread(target=self._watch_folder_loop, daemon=True)
-        self._watch_thread.start()
-
-        url = f"http://{self.host}:{self.port}"
-        print(f"Infinite Screenshot Uploader active at {url} (folder: {self.upload_dir.resolve()})")
-        if open_browser:
-            import webbrowser
-
-            webbrowser.open(url)
-
-    def stop(self):
-        self._stop_event.set()
-        if self._server:
-            self._server.shutdown()
-            self._server.server_close()
-
-# ================= EXAMPLES - COPY ONE AND EDIT =================
-# Example 1: NBA Fantasy - Quickley LESS 37.5
-# run_verdict("NBA Fantasy Score", "【entity-Immanuel Quickley¦canonical_name=Immanuel Quickley】", 37.5,
-#   last5=[32,38,29,35,31], last10_avg=33.0, season_avg=32.2,
-#   adjustments={"minutes":0.81, "usage":-1.80, "matchup":3.83, "pace":0.0, "home":0.70, "rest":0.0, "blowout":-1.80},
-#   components={"PTS":17,"REB":4,"AST":6,"STL":1.3,"BLK":0.1,"TO":2.0},
-#   info={"turnovers":2.0, "is_star":True, "spread":9.5, "is_guard":True, "opp_top5_def":False})
-
-# Example 2: NFL Pass Yards - Mahomes 245.5
-# run_verdict("NFL Pass Yards", "【entity-Patrick Mahomes¦canonical_name=Patrick Mahomes】", 245.5,
-#   last5=[321,242,348,324,174], last10_avg=270, season_avg=258,
-#   adjustments={"minutes":0, "usage":0, "matchup":5, "pace":8, "home":4, "rest":0, "blowout":-6},
-#   components={"PassYds":262}, info={"is_star":True, "spread":3.5, "weather_wind":5})
-
-# Example 3: Soccer Passes Attempted - Pavon 52.5
-# run_verdict("Soccer Passes Attempted", "Pavon", 52.5,
-#   last5=[58,49,61,54,47], last10_avg=54, season_avg=53,
-#   adjustments={"minutes":2, "usage":1, "matchup":0, "pace":2, "home":1, "rest":0, "blowout":0},
-#   components={"PassAtt":55}, info={"fouls":1})
 
 if __name__ == "__main__":
-    uploader = InfiniteScreenshotUploader(upload_dir=UPLOAD_DIR, port=8765)
-    uploader.start(open_browser=False)
-    try:
-        while True:
-            time.sleep(2)
-    except KeyboardInterrupt:
-        uploader.stop()
+    sample = evaluate_verdict(
+        market="NBA PRA",
+        player="Tyler Herro",
+        line=31.0,
+        last5=[32, 29, 35, 28, 33],
+        last10_avg=31.5,
+        season_avg=30.8,
+        adjustments={"matchup": 1.0},
+        components={"PTS": 22, "REB": 5, "AST": 5},
+        info={},
+    )
+    print(json.dumps(sample, indent=2))
