@@ -26,7 +26,7 @@ MARKETS = {
     "NBA Points+Assists": {"sigma": 6.5, "components": ["PTS", "AST"]},
     "NBA Rebounds+Assists": {"sigma": 5.5, "components": ["REB", "AST"]},
     "NBA Fantasy Score": {"sigma": 9.0, "components": ["PTS", "REB", "AST", "STL", "BLK", "TO"]},
-    # WNBA - same formulas as NBA
+    # WNBA
     "WNBA Points": {"sigma": 6.0, "components": ["PTS"]},
     "WNBA Rebounds": {"sigma": 3.2, "components": ["REB"]},
     "WNBA Assists": {"sigma": 2.8, "components": ["AST"]},
@@ -153,7 +153,7 @@ DEFAULT_CANDIDATES = [
 def component_fantasy(market, c):
     if market in ["NBA Fantasy Score", "WNBA Fantasy Score"]:
         return c.get("PTS", 0) * 1 + c.get("REB", 0) * 1.2 + c.get("AST", 0) * 1.5 + c.get("STL", 0) * 3 + c.get("BLK", 0) * 3 - c.get("TO", 0) * 1
-    if market == "NBA PRA" or market == "WNBA PRA":
+    if market in ["NBA PRA", "WNBA PRA"]:
         return c.get("PTS", 0) + c.get("REB", 0) + c.get("AST", 0)
     if market == "NBA Points+Rebounds":
         return c.get("PTS", 0) + c.get("REB", 0)
@@ -298,7 +298,7 @@ def evaluate_verdict(market, player, line, last5, last10_avg, season_avg, adjust
     }
 
 
-def resolve_market_name(raw_market: str) -> str | None:
+def resolve_market_name(raw_market):
     if not isinstance(raw_market, str):
         return None
     if raw_market in MARKETS:
@@ -312,7 +312,7 @@ def resolve_market_name(raw_market: str) -> str | None:
     return None
 
 
-def score_candidate_pick(pick: dict) -> dict | None:
+def score_candidate_pick(pick):
     if not isinstance(pick, dict):
         return None
     market = resolve_market_name(pick.get("market", ""))
@@ -365,7 +365,7 @@ def score_candidate_pick(pick: dict) -> dict | None:
     }
 
 
-def build_ranked_slips(agreed_picks: list[dict], leg_size: int) -> list[dict]:
+def build_ranked_slips(agreed_picks, leg_size):
     ranked = sorted(agreed_picks, key=lambda x: x["avg_edge"], reverse=True)
     slips = []
     for combo in itertools.combinations(ranked, leg_size):
@@ -390,7 +390,7 @@ def build_ranked_slips(agreed_picks: list[dict], leg_size: int) -> list[dict]:
     return slips
 
 
-def parse_partner_payload(payload: dict) -> list[dict]:
+def parse_partner_payload(payload):
     if not isinstance(payload, dict):
         return []
     players = {}
@@ -420,10 +420,10 @@ def parse_partner_payload(payload: dict) -> list[dict]:
     return rows
 
 
-def fetch_partner_board(league_id: str = "", per_page: int = 100) -> list[dict]:
+def fetch_partner_board(league_id="", per_page=100):
     params = {"per_page": str(per_page), "single_stat": "true"}
-    if league_id.strip():
-        params["league_id"] = league_id.strip()
+    if str(league_id).strip():
+        params["league_id"] = str(league_id).strip()
 
     url = f"{PARTNER_PROJECTIONS_URL}?{urllib.parse.urlencode(params)}"
     headers = {
@@ -454,18 +454,13 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "♾️ SLIP BUILDER (5 & 6 LEG)",
 ])
 
-# ---------------- TAB 1 - 🔴 LIVE BOARD ----------------
 with tab1:
     st.header("Tab 1 - 🔴 LIVE BOARD")
     st.caption(f"Endpoint: {PARTNER_PROJECTIONS_URL} • Auto-refreshes every 3 min")
 
     b_col1, b_col2, b_col3 = st.columns([2, 1, 1])
     with b_col1:
-        league_id_input = st.text_input(
-            "League ID (optional)",
-            value="",
-            placeholder="Leave blank for active board or enter League ID",
-        )
+        league_id_input = st.text_input("League ID (optional)", value="")
     with b_col2:
         per_page_input = st.number_input("Max Rows", min_value=10, max_value=250, value=100, step=10)
     with b_col3:
@@ -531,7 +526,6 @@ with tab1:
             except Exception as e:
                 st.error(f"Invalid JSON: {e}")
 
-# ---------------- INFINITE SCREENSHOT UPLOADER ----------------
 with tab2:
     st.header("Infinite Screenshot Uploader")
     uploaded_files = st.file_uploader(
@@ -557,10 +551,147 @@ with tab2:
     if st.session_state.saved_screenshots:
         st.write("Recent files:", st.session_state.saved_screenshots[-10:])
 
-# ---------------- VERDICT CALCULATOR ----------------
 with tab3:
     st.header("Verdict Calculator")
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        market = st.
+        market = st.selectbox("Market", list(MARKETS.keys()))
+        player = st.text_input("Player", value="Example Player")
+        line = st.number_input("Line", value=25.5, step=0.5)
+
+    with col2:
+        last5_raw = st.text_input("Last 5 (comma-separated)", value="28, 24, 31, 22, 27")
+        last10_avg = st.number_input("Last 10 Avg", value=26.5, step=0.5)
+        season_avg = st.number_input("Season Avg", value=25.8, step=0.5)
+
+    with col3:
+        adj_minutes = st.number_input("Adj: Minutes", value=0.0, step=0.5)
+        adj_matchup = st.number_input("Adj: Matchup", value=0.0, step=0.5)
+        adj_other = st.number_input("Adj: Other Total", value=0.0, step=0.5)
+
+    if st.button("Run Verdict", type="primary"):
+        try:
+            last5 = [float(x.strip()) for x in last5_raw.split(",") if x.strip()]
+            if not last5:
+                st.error("Enter at least one number in Last 5.")
+            else:
+                adjustments = {
+                    "minutes": adj_minutes,
+                    "usage": 0.0,
+                    "matchup": adj_matchup,
+                    "pace": 0.0,
+                    "home": 0.0,
+                    "rest": 0.0,
+                    "blowout": adj_other,
+                }
+                res = evaluate_verdict(
+                    market=market,
+                    player=player,
+                    line=line,
+                    last5=last5,
+                    last10_avg=last10_avg,
+                    season_avg=season_avg,
+                    adjustments=adjustments,
+                    components={},
+                    info={},
+                )
+                st.subheader(f"Final: {res['final']} — {res['final_strength']}")
+                st.write(
+                    f"**Last 5:** {res['l5']['last5']} | **Avg:** {res['l5']['avg']} | "
+                    f"**Hits:** {res['l5']['hits']} ({res['l5']['hit_rate']}%)"
+                )
+                st.write(
+                    f"**Base (50/30/20):** {res['base']} | **Direct Proj:** {res['direct']} | "
+                    f"**Direct:** {res['d_v']['side']} {res['d_v']['prob']}% (Edge {res['d_v']['edge']:+.1f}%, {res['d_v']['strength']})"
+                )
+                if res["traps"]:
+                    st.warning("Traps: " + ", ".join(res["traps"]))
+        except ValueError:
+            st.error("Make sure Last 5 contains valid numbers separated by commas.")
+
+with tab4:
+    st.header("♾️ SLIP BUILDER (5 & 6 LEG)")
+    st.caption("Builds Top 6 primary slip + endless ranked 5-leg & 6-leg slips using MARKETS scoring & agreement rules.")
+
+    if "candidate_picks" not in st.session_state:
+        st.session_state.candidate_picks = list(DEFAULT_CANDIDATES)
+
+    if st.session_state.get("live_board_rows"):
+        if st.button("Import Live Board Rows into Slip Candidates"):
+            imported = []
+            for r in st.session_state.live_board_rows:
+                m_resolved = resolve_market_name(r.get("Market", ""))
+                if m_resolved and r.get("Line") is not None:
+                    try:
+                        line_val = float(r["Line"])
+                    except (TypeError, ValueError):
+                        continue
+                    imported.append(
+                        {
+                            "player": r.get("Player", "Unknown"),
+                            "market": m_resolved,
+                            "line": line_val,
+                            "last5": [line_val + 1.5] * 5,
+                            "last10_avg": line_val + 1.2,
+                            "season_avg": line_val + 1.0,
+                            "adjustments": {},
+                            "components": {},
+                        }
+                    )
+            if imported:
+                st.session_state.candidate_picks = imported
+                st.success(f"Imported {len(imported)} matched market picks.")
+
+    with st.expander("Add / Edit Candidate Picks (JSON list)"):
+        picks_json = st.text_area(
+            "Candidate picks JSON",
+            value=json.dumps(st.session_state.candidate_picks, indent=2),
+            height=180,
+        )
+        if st.button("Save Candidate Picks"):
+            try:
+                parsed_picks = json.loads(picks_json)
+                if isinstance(parsed_picks, list):
+                    st.session_state.candidate_picks = parsed_picks
+                    st.success("Candidate picks updated.")
+                else:
+                    st.error("JSON must be a list of pick objects.")
+            except Exception as e:
+                st.error(f"Invalid JSON: {e}")
+
+    agreed_picks = []
+    for p in st.session_state.candidate_picks:
+        scored = score_candidate_pick(p)
+        if scored:
+            agreed_picks.append(scored)
+    agreed_picks.sort(key=lambda x: x["avg_edge"], reverse=True)
+
+    st.subheader(f"System-Agreed Picks ({len(agreed_picks)})")
+    if len(agreed_picks) < 5:
+        st.info("Need at least 5 system-agreed picks with positive edge and no traps to build 5-leg/6-leg slips.")
+    else:
+        top6 = agreed_picks[:6]
+        st.markdown("### Primary Top 6 Picks")
+        st.dataframe(top6, width="stretch")
+
+        slips_5 = build_ranked_slips(agreed_picks, 5)
+        slips_6 = build_ranked_slips(agreed_picks, 6) if len(agreed_picks) >= 6 else []
+
+        if "slip_batch_size" not in st.session_state:
+            st.session_state.slip_batch_size = 20
+
+        st.markdown("### Endless Ranked 5-Leg Slips")
+        st.write(f"Total ranked 5-leg combinations: **{len(slips_5)}** (showing top {min(st.session_state.slip_batch_size, len(slips_5))})")
+        for s in slips_5[: st.session_state.slip_batch_size]:
+            st.write(f"**#5-Leg Rank {s['rank']}** (Total Edge +{s['total_edge']}%): " + " | ".join(s["picks"]))
+
+        if slips_6:
+            st.markdown("### Endless Ranked 6-Leg Slips")
+            st.write(f"Total ranked 6-leg combinations: **{len(slips_6)}** (showing top {min(st.session_state.slip_batch_size, len(slips_6))})")
+            for s in slips_6[: st.session_state.slip_batch_size]:
+                st.write(f"**#6-Leg Rank {s['rank']}** (Total Edge +{s['total_edge']}%): " + " | ".join(s["picks"]))
+
+        if st.button("Show Next 20 Ranked Slips"):
+            st.session_state.slip_batch_size += 20
+            st.rerun()
