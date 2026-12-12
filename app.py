@@ -1,4 +1,3 @@
-import itertools
 import json
 import math
 import urllib.error
@@ -86,56 +85,6 @@ MARKETS = {
     "Esports KAST": {"sigma": 12, "components": ["KAST"]},
     "Esports Fantasy Score (CS2)": {"sigma": 7.0, "components": ["Kills", "Assists", "HS", "Deaths"]},
     "Esports Fantasy Score (VAL/LoL)": {"sigma": 7.0, "components": ["Kills", "Assists", "Deaths"]},
-}
-
-STAT_ALIASES = {
-    "points": "NBA Points",
-    "pts": "NBA Points",
-    "rebounds": "NBA Rebounds",
-    "rebs": "NBA Rebounds",
-    "assists": "NBA Assists",
-    "asts": "NBA Assists",
-    "steals": "NBA Steals",
-    "stls": "NBA Steals",
-    "blocked shots": "NBA Blocks",
-    "blocks": "NBA Blocks",
-    "3-pt made": "NBA 3PT Made",
-    "3pt made": "NBA 3PT Made",
-    "turnovers": "NBA Turnovers",
-    "pts+rebs+asts": "NBA PRA",
-    "pra": "NBA PRA",
-    "pts+rebs": "NBA Points+Rebounds",
-    "pts+asts": "NBA Points+Assists",
-    "rebs+asts": "NBA Rebounds+Assists",
-    "fantasy score": "NBA Fantasy Score",
-    "passing yards": "NFL Pass Yards",
-    "pass yards": "NFL Pass Yards",
-    "rushing yards": "NFL Rush Yards",
-    "rush yards": "NFL Rush Yards",
-    "receiving yards": "NFL Receiving Yards",
-    "receptions": "NFL Receptions",
-    "pass tds": "NFL Pass TDs",
-    "rush tds": "NFL Rush TDs",
-    "rec tds": "NFL Rec TDs",
-    "hits": "MLB Hits",
-    "runs": "MLB Runs",
-    "rbis": "MLB RBIs",
-    "home runs": "MLB Home Runs",
-    "total bases": "MLB Total Bases",
-    "stolen bases": "MLB Stolen Bases",
-    "walks": "MLB Walks",
-    "pitcher strikeouts": "MLB Pitcher Strikeouts",
-    "strikeouts": "MLB Pitcher Strikeouts",
-    "shots on goal": "NHL Shots on Goal",
-    "sog": "NHL Shots on Goal",
-    "saves": "NHL Saves",
-    "goals": "Soccer Goals",
-    "shots": "Soccer Shots",
-    "shots on target": "Soccer Shots on Target",
-    "tackles": "Soccer Tackles",
-    "kills": "Esports Kills",
-    "headshots": "Esports Headshots",
-    "deaths": "Esports Deaths",
 }
 
 
@@ -276,100 +225,6 @@ def evaluate_verdict(market, player, line, last5, last10_avg, season_avg, adjust
     }
 
 
-def resolve_market_name(raw_market: str) -> str | None:
-    if raw_market in MARKETS:
-        return raw_market
-    cleaned = (raw_market or "").strip().lower()
-    if cleaned in STAT_ALIASES:
-        return STAT_ALIASES[cleaned]
-    for m_name in MARKETS:
-        if m_name.lower() == cleaned:
-            return m_name
-    return None
-
-
-def score_candidate_pick(pick: dict) -> dict | None:
-    """
-    Evaluates a pick dict using its market's sigma, component scoring formula,
-    and trap check. Keeps only system-agreed picks with positive edge and zero traps.
-    """
-    market = resolve_market_name(pick.get("market", ""))
-    if not market:
-        return None
-    line = float(pick.get("line", 0.0))
-    last5 = pick.get("last5") or [line]
-    last10_avg = float(pick.get("last10_avg", sum(last5) / len(last5)))
-    season_avg = float(pick.get("season_avg", last10_avg))
-    adjustments = pick.get("adjustments") or {}
-    components = pick.get("components") or {}
-    info = pick.get("info") or {}
-
-    sigma = MARKETS[market]["sigma"]
-    l5 = last5_checker(last5, line)
-    direct, _ = direct_projection(l5["avg"], last10_avg, season_avg, adjustments)
-
-    # If components aren't explicitly provided for a single-stat market, derive from direct
-    comps_list = MARKETS[market]["components"]
-    if not components and len(comps_list) == 1:
-        components = {comps_list[0]: direct}
-
-    comp = round(component_fantasy(market, components), 2)
-    d_v = verdict_for(direct, line, sigma)
-    c_v = verdict_for(comp, line, sigma)
-    traps = trap_check(market, info)
-
-    agreed = (
-        d_v["side"] == c_v["side"]
-        and d_v["side"] in ("MORE", "LESS")
-        and d_v["edge"] > 0
-        and c_v["edge"] > 0
-        and len(traps) == 0
-    )
-    if not agreed:
-        return None
-
-    avg_edge = round((d_v["edge"] + c_v["edge"]) / 2.0, 2)
-    return {
-        "player": pick.get("player", "Unknown"),
-        "market": market,
-        "line": line,
-        "side": d_v["side"],
-        "direct_proj": direct,
-        "comp_proj": comp,
-        "avg_edge": avg_edge,
-        "prob": d_v["prob"],
-    }
-
-
-def build_ranked_slips(agreed_picks: list[dict], leg_size: int) -> list[dict]:
-    """
-    Generates unique ranked slips of `leg_size` legs (5 or 6) without repeating
-    the same player in a single slip, scored by combined edge.
-    """
-    ranked = sorted(agreed_picks, key=lambda x: x["avg_edge"], reverse=True)
-    slips = []
-    for idx, combo in enumerate(itertools.combinations(ranked, leg_size), start=1):
-        players_in_slip = [p["player"] for p in combo]
-        if len(set(players_in_slip)) < leg_size:
-            continue
-        total_edge = round(sum(p["avg_edge"] for p in combo), 2)
-        slips.append(
-            {
-                "rank": len(slips) + 1,
-                "legs": leg_size,
-                "total_edge": total_edge,
-                "picks": [
-                    f"{p['player']} — {p['market']} {p['side']} {p['line']} (+{p['avg_edge']}%)"
-                    for p in combo
-                ],
-            }
-        )
-    slips.sort(key=lambda s: s["total_edge"], reverse=True)
-    for i, s in enumerate(slips, start=1):
-        s["rank"] = i
-    return slips
-
-
 def parse_partner_payload(payload: dict) -> list[dict]:
     players = {}
     for item in payload.get("included", []):
@@ -383,7 +238,11 @@ def parse_partner_payload(payload: dict) -> list[dict]:
         rels = proj.get("relationships", {})
         player_id = rels.get("new_player", {}).get("data", {}).get("id")
         player_name = players.get(player_id) or attrs.get("description") or "Unknown"
-        tier = attrs.get("projection_type") or attrs.get("odds_type") or "standard"
+        tier = (
+            attrs.get("projection_type")
+            or attrs.get("odds_type")
+            or "standard"
+        )
         rows.append(
             {
                 "Player": player_name,
@@ -423,11 +282,10 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 st.set_page_config(page_title="Final Verdict Machine", layout="wide")
 st.title("Final Verdict Machine")
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3 = st.tabs([
     "Tab 1 - 🔴 LIVE BOARD",
     "Infinite Screenshot Uploader",
     "Verdict Calculator",
-    "♾️ SLIP BUILDER (5 & 6 LEG)",
 ])
 
 # ---------------- TAB 1 - 🔴 LIVE BOARD ----------------
@@ -580,95 +438,3 @@ with tab3:
                     st.warning("Traps: " + ", ".join(res["traps"]))
         except ValueError:
             st.error("Make sure Last 5 contains valid numbers separated by commas.")
-
-# ---------------- TAB 4 - ♾️ SLIP BUILDER (5 & 6 LEG) ----------------
-with tab4:
-    st.header("♾️ SLIP BUILDER (5 & 6 LEG)")
-    st.caption("Builds Top 6 primary slip + endless ranked 5-leg & 6-leg slips using MARKETS scoring & agreement rules.")
-
-    if "candidate_picks" not in st.session_state:
-        st.session_state.candidate_picks = [
-            {"player": "Player A", "market": "NBA PRA", "line": 28.5, "last5": [33, 31, 29, 34, 30], "last10_avg": 30.5, "season_avg": 29.8, "adjustments": {"matchup": 1.5}, "components": {"PTS": 19, "REB": 6, "AST": 6}},
-            {"player": "Player B", "market": "NBA Fantasy Score", "line": 34.0, "last5": [40, 37, 38, 36, 39], "last10_avg": 37.2, "season_avg": 36.0, "adjustments": {"minutes": 1.0}, "components": {"PTS": 20, "REB": 6, "AST": 5, "STL": 1.5, "BLK": 1.0, "TO": 1.5}},
-            {"player": "Player C", "market": "NFL Pass Yards", "line": 245.5, "last5": [280, 265, 290, 255, 275], "last10_avg": 268.0, "season_avg": 262.0, "adjustments": {"matchup": 4.0}, "components": {"PassYds": 270}},
-            {"player": "Player D", "market": "NHL Shots on Goal", "line": 2.5, "last5": [4, 3, 4, 3, 4], "last10_avg": 3.5, "season_avg": 3.3, "adjustments": {"pace": 0.2}, "components": {"SOG": 3.6}},
-            {"player": "Player E", "market": "MLB Total Bases", "line": 1.5, "last5": [2, 3, 1, 2, 2], "last10_avg": 2.1, "season_avg": 1.9, "adjustments": {"matchup": 0.2}, "components": {"1B": 1.0, "2B": 0.5, "3B": 0.0, "HR": 0.2}},
-            {"player": "Player F", "market": "Esports Kills", "line": 34.5, "last5": [40, 38, 42, 37, 39], "last10_avg": 38.8, "season_avg": 37.5, "adjustments": {"matchup": 1.5}, "components": {"Kills": 39.0}},
-            {"player": "Player G", "market": "Soccer Shots on Target", "line": 1.5, "last5": [2, 2, 1, 2, 3], "last10_avg": 2.0, "season_avg": 1.9, "adjustments": {"matchup": 0.2}, "components": {"SOT": 2.1}},
-        ]
-
-    if st.session_state.get("live_board_rows"):
-        if st.button("Import Live Board Rows into Slip Candidates"):
-            imported = []
-            for r in st.session_state.live_board_rows:
-                m_resolved = resolve_market_name(r.get("Market", ""))
-                if m_resolved and r.get("Line") is not None:
-                    line_val = float(r["Line"])
-                    imported.append(
-                        {
-                            "player": r.get("Player", "Unknown"),
-                            "market": m_resolved,
-                            "line": line_val,
-                            "last5": [line_val + 1.5] * 5,
-                            "last10_avg": line_val + 1.2,
-                            "season_avg": line_val + 1.0,
-                            "adjustments": {},
-                            "components": {},
-                        }
-                    )
-            if imported:
-                st.session_state.candidate_picks = imported
-                st.success(f"Imported {len(imported)} matched market picks.")
-
-    with st.expander("Add / Edit Candidate Picks (JSON list)"):
-        picks_json = st.text_area(
-            "Candidate picks JSON",
-            value=json.dumps(st.session_state.candidate_picks, indent=2),
-            height=180,
-        )
-        if st.button("Save Candidate Picks"):
-            try:
-                parsed_picks = json.loads(picks_json)
-                if isinstance(parsed_picks, list):
-                    st.session_state.candidate_picks = parsed_picks
-                    st.success("Candidate picks updated.")
-                else:
-                    st.error("JSON must be a list of pick objects.")
-            except Exception as e:
-                st.error(f"Invalid JSON: {e}")
-
-    agreed_picks = []
-    for p in st.session_state.candidate_picks:
-        scored = score_candidate_pick(p)
-        if scored:
-            agreed_picks.append(scored)
-    agreed_picks.sort(key=lambda x: x["avg_edge"], reverse=True)
-
-    st.subheader(f"System-Agreed Picks ({len(agreed_picks)})")
-    if len(agreed_picks) < 5:
-        st.info("Need at least 5 system-agreed picks with positive edge and no traps to build 5-leg/6-leg slips.")
-    else:
-        top6 = agreed_picks[:6]
-        st.markdown("### Primary Top 6 Picks")
-        st.dataframe(top6, use_container_width=True)
-
-        slips_5 = build_ranked_slips(agreed_picks, 5)
-        slips_6 = build_ranked_slips(agreed_picks, 6) if len(agreed_picks) >= 6 else []
-
-        if "slip_batch_size" not in st.session_state:
-            st.session_state.slip_batch_size = 20
-
-        st.markdown("### Endless Ranked 5-Leg Slips")
-        st.write(f"Total ranked 5-leg combinations: **{len(slips_5)}** (showing top {min(st.session_state.slip_batch_size, len(slips_5))})")
-        for s in slips_5[: st.session_state.slip_batch_size]:
-            st.write(f"**#5-Leg Rank {s['rank']}** (Total Edge +{s['total_edge']}%): " + " | ".join(s["picks"]))
-
-        if slips_6:
-            st.markdown("### Endless Ranked 6-Leg Slips")
-            st.write(f"Total ranked 6-leg combinations: **{len(slips_6)}** (showing top {min(st.session_state.slip_batch_size, len(slips_6))})")
-            for s in slips_6[: st.session_state.slip_batch_size]:
-                st.write(f"**#6-Leg Rank {s['rank']}** (Total Edge +{s['total_edge']}%): " + " | ".join(s["picks"]))
-
-        if st.button("Show Next 20 Ranked Slips"):
-            st.session_state.slip_batch_size += 20
-            st.rerun()
