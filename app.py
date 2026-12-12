@@ -1,3 +1,101 @@
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def fetch_prizepicks_board(league_id: str = "", per_page: int = 100) -> list[dict]:
+    """
+    Best-effort fetch from PrizePicks' projections endpoint.
+    May return 403/blocked from cloud IPs or if PrizePicks changes headers/schema.
+    """
+    params = {"per_page": str(per_page), "single_stat": "true"}
+    if league_id.strip():
+        params["league_id"] = league_id.strip()
+
+    url = f"https://api.prizepicks.com/projections?{urllib.parse.urlencode(params)}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://app.prizepicks.com/",
+        "Origin": "https://app.prizepicks.com",
+    }
+
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    players = {}
+    for item in payload.get("included", []):
+        if item.get("type") == "new_player":
+            attrs = item.get("attributes", {})
+            players[item.get("id")] = {
+                "player": attrs.get("name", "Unknown"),
+                "team": attrs.get("team", ""),
+                "pos": attrs.get("position", ""),
+            }
+
+    rows = []
+    for proj in payload.get("data", []):
+        attrs = proj.get("attributes", {})
+        rels = proj.get("relationships", {})
+        player_id = (
+            rels.get("new_player", {}).get("data", {}).get("id")
+        )
+        p_info = players.get(player_id, {"player": "Unknown", "team": "", "pos": ""})
+        rows.append(
+            {
+                "player": p_info["player"],
+                "team": p_info["team"],
+                "stat_type": attrs.get("stat_type", ""),
+                "line": attrs.get("line_score"),
+                "odds_type": attrs.get("odds_type", "standard"),
+                "start_time": attrs.get("start_time", ""),
+            }
+        )
+    return rows
+
+
+# ---------------- LIVE BOARD ENDPOINT PULLER ----------------
+st.header("Live PrizePicks Board (Endpoint)")
+b_col1, b_col2, b_col3 = st.columns([2, 1, 1])
+with b_col1:
+    league_id_input = st.text_input(
+        "League ID (optional — leave blank for all active or enter a league ID)",
+        value="",
+        placeholder="e.g. 7 for NBA if active",
+    )
+with b_col2:
+    per_page_input = st.number_input("Max Rows", min_value=10, max_value=250, value=100, step=10)
+with b_col3:
+    st.write("")
+    st.write("")
+    pull_board_clicked = st.button("Pull Live Board")
+
+if "live_board_rows" not in st.session_state:
+    st.session_state.live_board_rows = []
+
+if pull_board_clicked:
+    try:
+        with st.spinner("Pulling projections from endpoint..."):
+            st.session_state.live_board_rows = fetch_prizepicks_board(
+                league_id=league_id_input,
+                per_page=int(per_page_input),
+            )
+        st.success(f"Pulled {len(st.session_state.live_board_rows)} projections.")
+    except urllib.error.HTTPError as e:
+        st.warning(
+            f"Endpoint returned HTTP {e.code} (common on cloud/datacenter IPs or bot protection). "
+            "Use the screenshot uploader above or run locally/via a supported data feed."
+        )
+    except Exception as e:
+        st.warning(f"Could not pull live board right now: {e}")
+
+if st.session_state.live_board_rows:
+    st.dataframe(st.session_state.live_board_rows, use_container_width=True)
 import math
 from pathlib import Path
 import streamlit as st
