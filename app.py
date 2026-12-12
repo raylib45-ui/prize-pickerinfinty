@@ -9,6 +9,7 @@ import streamlit as st
 # ================= CONFIG =================
 # sigma = variance for each market. Edge = Prob - 0.5349
 UPLOAD_DIR = Path("uploaded_screenshots")
+PARTNER_PROJECTIONS_URL = "https://partner-api.prizepicks.com/projections"
 
 MARKETS = {
     # NBA
@@ -224,12 +225,42 @@ def evaluate_verdict(market, player, line, last5, last10_avg, season_avg, adjust
     }
 
 
-def fetch_prizepicks_board(league_id: str = "", per_page: int = 100) -> list[dict]:
+def parse_partner_payload(payload: dict) -> list[dict]:
+    players = {}
+    for item in payload.get("included", []):
+        if item.get("type") == "new_player":
+            attrs = item.get("attributes", {})
+            players[item.get("id")] = attrs.get("name", "Unknown")
+
+    rows = []
+    for proj in payload.get("data", []):
+        attrs = proj.get("attributes", {})
+        rels = proj.get("relationships", {})
+        player_id = rels.get("new_player", {}).get("data", {}).get("id")
+        player_name = players.get(player_id) or attrs.get("description") or "Unknown"
+        tier = (
+            attrs.get("projection_type")
+            or attrs.get("odds_type")
+            or "standard"
+        )
+        rows.append(
+            {
+                "Player": player_name,
+                "Market": attrs.get("stat_type", ""),
+                "Line": attrs.get("line_score"),
+                "Tier": tier,
+                "Start Time": attrs.get("start_time", ""),
+            }
+        )
+    return rows
+
+
+def fetch_partner_board(league_id: str = "", per_page: int = 100) -> list[dict]:
     params = {"per_page": str(per_page), "single_stat": "true"}
     if league_id.strip():
         params["league_id"] = league_id.strip()
 
-    url = f"https://api.prizepicks.com/projections?{urllib.parse.urlencode(params)}"
+    url = f"{PARTNER_PROJECTIONS_URL}?{urllib.parse.urlencode(params)}"
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
@@ -243,164 +274,167 @@ def fetch_prizepicks_board(league_id: str = "", per_page: int = 100) -> list[dic
     req = urllib.request.Request(url, headers=headers, method="GET")
     with urllib.request.urlopen(req, timeout=12) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
-
-    players = {}
-    for item in payload.get("included", []):
-        if item.get("type") == "new_player":
-            attrs = item.get("attributes", {})
-            players[item.get("id")] = {
-                "player": attrs.get("name", "Unknown"),
-                "team": attrs.get("team", ""),
-                "pos": attrs.get("position", ""),
-            }
-
-    rows = []
-    for proj in payload.get("data", []):
-        attrs = proj.get("attributes", {})
-        rels = proj.get("relationships", {})
-        player_id = rels.get("new_player", {}).get("data", {}).get("id")
-        p_info = players.get(player_id, {"player": "Unknown", "team": "", "pos": ""})
-        rows.append(
-            {
-                "player": p_info["player"],
-                "team": p_info["team"],
-                "stat_type": attrs.get("stat_type", ""),
-                "line": attrs.get("line_score"),
-                "odds_type": attrs.get("odds_type", "standard"),
-                "start_time": attrs.get("start_time", ""),
-            }
-        )
-    return rows
+    return parse_partner_payload(payload)
 
 
 # ================= STREAMLIT UI =================
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 st.set_page_config(page_title="Final Verdict Machine", layout="wide")
 st.title("Final Verdict Machine")
-st.caption("All sports, all markets + live board puller + infinite screenshot uploader")
 
-# ---------------- LIVE BOARD ENDPOINT PULLER ----------------
-st.header("Live PrizePicks Board (Endpoint)")
-b_col1, b_col2, b_col3 = st.columns([2, 1, 1])
-with b_col1:
-    league_id_input = st.text_input(
-        "League ID (optional — leave blank for all active or enter a league ID)",
-        value="",
-        placeholder="e.g. 7 for NBA if active",
-    )
-with b_col2:
-    per_page_input = st.number_input("Max Rows", min_value=10, max_value=250, value=100, step=10)
-with b_col3:
-    st.write("")
-    st.write("")
-    pull_board_clicked = st.button("Pull Live Board")
+tab1, tab2, tab3 = st.tabs([
+    "Tab 1 - 🔴 LIVE BOARD",
+    "Infinite Screenshot Uploader",
+    "Verdict Calculator",
+])
 
-if "live_board_rows" not in st.session_state:
-    st.session_state.live_board_rows = []
+# ---------------- TAB 1 - 🔴 LIVE BOARD ----------------
+with tab1:
+    st.header("Tab 1 - 🔴 LIVE BOARD")
+    st.caption(f"Endpoint: {PARTNER_PROJECTIONS_URL} • Auto-refreshes every 3 min")
 
-if pull_board_clicked:
-    try:
-        with st.spinner("Pulling projections from endpoint..."):
-            st.session_state.live_board_rows = fetch_prizepicks_board(
+    b_col1, b_col2, b_col3 = st.columns([2, 1, 1])
+    with b_col1:
+        league_id_input = st.text_input(
+            "League ID (optional)",
+            value="",
+            placeholder="Leave blank for active board or enter League ID",
+        )
+    with b_col2:
+        per_page_input = st.number_input("Max Rows", min_value=10, max_value=250, value=100, step=10)
+    with b_col3:
+        st.write("")
+        st.write("")
+        pull_now = st.button("Pull Now")
+
+    if "live_board_rows" not in st.session_state:
+        st.session_state.live_board_rows = []
+    if "live_board_error" not in st.session_state:
+        st.session_state.live_board_error = ""
+
+    def refresh_board():
+        try:
+            st.session_state.live_board_rows = fetch_partner_board(
                 league_id=league_id_input,
                 per_page=int(per_page_input),
             )
-        st.success(f"Pulled {len(st.session_state.live_board_rows)} projections.")
-    except urllib.error.HTTPError as e:
-        st.warning(
-            f"Endpoint returned HTTP {e.code} (common on cloud/datacenter IPs or bot protection). "
-            "Use the screenshot uploader below or run locally."
-        )
-    except Exception as e:
-        st.warning(f"Could not pull live board right now: {e}")
+            st.session_state.live_board_error = ""
+        except urllib.error.HTTPError as e:
+            st.session_state.live_board_error = (
+                f"HTTP {e.code} from {PARTNER_PROJECTIONS_URL} (cloud/datacenter IPs or WAF often get 403)."
+            )
+        except Exception as e:
+            st.session_state.live_board_error = f"Could not reach endpoint: {e}"
 
-if st.session_state.live_board_rows:
-    st.dataframe(st.session_state.live_board_rows, use_container_width=True)
+    if pull_now:
+        refresh_board()
 
-st.divider()
+    @st.fragment(run_every=180)
+    def live_board_feed():
+        if not st.session_state.live_board_rows and not st.session_state.live_board_error:
+            refresh_board()
+        if st.session_state.live_board_error:
+            st.warning(st.session_state.live_board_error)
+        if st.session_state.live_board_rows:
+            st.dataframe(st.session_state.live_board_rows, use_container_width=True)
+        else:
+            st.info("No live rows loaded yet. Paste JSON below or use the Infinite Screenshot Uploader tab.")
+
+    live_board_feed()
+
+    with st.expander("Fallback: Paste Raw JSON Response from partner-api.prizepicks.com/projections"):
+        raw_json_text = st.text_area("Paste JSON payload here", value="", height=120)
+        if st.button("Load Pasted JSON"):
+            try:
+                parsed = json.loads(raw_json_text)
+                st.session_state.live_board_rows = parse_partner_payload(parsed)
+                st.session_state.live_board_error = ""
+                st.success(f"Loaded {len(st.session_state.live_board_rows)} rows.")
+            except Exception as e:
+                st.error(f"Invalid JSON: {e}")
 
 # ---------------- INFINITE SCREENSHOT UPLOADER ----------------
-st.header("Infinite Screenshot Uploader")
-uploaded_files = st.file_uploader(
-    "Upload any number of screenshots (select multiple or upload repeatedly)",
-    type=["png", "jpg", "jpeg", "webp", "bmp", "gif"],
-    accept_multiple_files=True,
-)
+with tab2:
+    st.header("Infinite Screenshot Uploader")
+    uploaded_files = st.file_uploader(
+        "Upload any number of screenshots (select multiple or upload repeatedly)",
+        type=["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+        accept_multiple_files=True,
+    )
 
-if "saved_screenshots" not in st.session_state:
-    st.session_state.saved_screenshots = []
+    if "saved_screenshots" not in st.session_state:
+        st.session_state.saved_screenshots = []
 
-if uploaded_files:
-    existing_names = {Path(p).name for p in st.session_state.saved_screenshots}
-    for f in uploaded_files:
-        safe_name = Path(f.name).name
-        dest = UPLOAD_DIR / safe_name
-        if safe_name not in existing_names:
-            dest.write_bytes(f.getbuffer())
-            st.session_state.saved_screenshots.append(str(dest))
-            existing_names.add(safe_name)
+    if uploaded_files:
+        existing_names = {Path(p).name for p in st.session_state.saved_screenshots}
+        for f in uploaded_files:
+            safe_name = Path(f.name).name
+            dest = UPLOAD_DIR / safe_name
+            if safe_name not in existing_names:
+                dest.write_bytes(f.getbuffer())
+                st.session_state.saved_screenshots.append(str(dest))
+                existing_names.add(safe_name)
 
-st.write(f"**Total uploaded this session:** {len(st.session_state.saved_screenshots)}")
-if st.session_state.saved_screenshots:
-    st.write("Recent files:", st.session_state.saved_screenshots[-10:])
-
-st.divider()
+    st.write(f"**Total uploaded this session:** {len(st.session_state.saved_screenshots)}")
+    if st.session_state.saved_screenshots:
+        st.write("Recent files:", st.session_state.saved_screenshots[-10:])
 
 # ---------------- VERDICT CALCULATOR ----------------
-st.header("Verdict Calculator")
-col1, col2, col3 = st.columns(3)
+with tab3:
+    st.header("Verdict Calculator")
+    col1, col2, col3 = st.columns(3)
 
-with col1:
-    market = st.selectbox("Market", list(MARKETS.keys()))
-    player = st.text_input("Player", value="Example Player")
-    line = st.number_input("Line", value=25.5, step=0.5)
+    with col1:
+        market = st.selectbox("Market", list(MARKETS.keys()))
+        player = st.text_input("Player", value="Example Player")
+        line = st.number_input("Line", value=25.5, step=0.5)
 
-with col2:
-    last5_raw = st.text_input("Last 5 (comma-separated)", value="28, 24, 31, 22, 27")
-    last10_avg = st.number_input("Last 10 Avg", value=26.5, step=0.5)
-    season_avg = st.number_input("Season Avg", value=25.8, step=0.5)
+    with col2:
+        last5_raw = st.text_input("Last 5 (comma-separated)", value="28, 24, 31, 22, 27")
+        last10_avg = st.number_input("Last 10 Avg", value=26.5, step=0.5)
+        season_avg = st.number_input("Season Avg", value=25.8, step=0.5)
 
-with col3:
-    adj_minutes = st.number_input("Adj: Minutes", value=0.0, step=0.5)
-    adj_matchup = st.number_input("Adj: Matchup", value=0.0, step=0.5)
-    adj_other = st.number_input("Adj: Other Total", value=0.0, step=0.5)
+    with col3:
+        adj_minutes = st.number_input("Adj: Minutes", value=0.0, step=0.5)
+        adj_matchup = st.number_input("Adj: Matchup", value=0.0, step=0.5)
+        adj_other = st.number_input("Adj: Other Total", value=0.0, step=0.5)
 
-if st.button("Run Verdict", type="primary"):
-    try:
-        last5 = [float(x.strip()) for x in last5_raw.split(",") if x.strip()]
-        if not last5:
-            st.error("Enter at least one number in Last 5.")
-        else:
-            adjustments = {
-                "minutes": adj_minutes,
-                "usage": 0.0,
-                "matchup": adj_matchup,
-                "pace": 0.0,
-                "home": 0.0,
-                "rest": 0.0,
-                "blowout": adj_other,
-            }
-            res = evaluate_verdict(
-                market=market,
-                player=player,
-                line=line,
-                last5=last5,
-                last10_avg=last10_avg,
-                season_avg=season_avg,
-                adjustments=adjustments,
-                components={},
-                info={},
-            )
-            st.subheader(f"Final: {res['final']} — {res['final_strength']}")
-            st.write(
-                f"**Last 5:** {res['l5']['last5']} | **Avg:** {res['l5']['avg']} | "
-                f"**Hits:** {res['l5']['hits']} ({res['l5']['hit_rate']}%)"
-            )
-            st.write(
-                f"**Base (50/30/20):** {res['base']} | **Direct Proj:** {res['direct']} | "
-                f"**Direct:** {res['d_v']['side']} {res['d_v']['prob']}% (Edge {res['d_v']['edge']:+.1f}%, {res['d_v']['strength']})"
-            )
-            if res["traps"]:
-                st.warning("Traps: " + ", ".join(res["traps"]))
-    except ValueError:
-        st.error("Make sure Last 5 contains valid numbers separated by commas.")
+    if st.button("Run Verdict", type="primary"):
+        try:
+            last5 = [float(x.strip()) for x in last5_raw.split(",") if x.strip()]
+            if not last5:
+                st.error("Enter at least one number in Last 5.")
+            else:
+                adjustments = {
+                    "minutes": adj_minutes,
+                    "usage": 0.0,
+                    "matchup": adj_matchup,
+                    "pace": 0.0,
+                    "home": 0.0,
+                    "rest": 0.0,
+                    "blowout": adj_other,
+                }
+                res = evaluate_verdict(
+                    market=market,
+                    player=player,
+                    line=line,
+                    last5=last5,
+                    last10_avg=last10_avg,
+                    season_avg=season_avg,
+                    adjustments=adjustments,
+                    components={},
+                    info={},
+                )
+                st.subheader(f"Final: {res['final']} — {res['final_strength']}")
+                st.write(
+                    f"**Last 5:** {res['l5']['last5']} | **Avg:** {res['l5']['avg']} | "
+                    f"**Hits:** {res['l5']['hits']} ({res['l5']['hit_rate']}%)"
+                )
+                st.write(
+                    f"**Base (50/30/20):** {res['base']} | **Direct Proj:** {res['direct']} | "
+                    f"**Direct:** {res['d_v']['side']} {res['d_v']['prob']}% (Edge {res['d_v']['edge']:+.1f}%, {res['d_v']['strength']})"
+                )
+                if res["traps"]:
+                    st.warning("Traps: " + ", ".join(res["traps"]))
+        except ValueError:
+            st.error("Make sure Last 5 contains valid numbers separated by commas.")
